@@ -35,6 +35,10 @@ export class ChatDAO {
   async touch(chatId: string): Promise<void> {
     await ChatModel.updateOne({ _id: chatId }, { $set: { updatedAt: new Date() } }).exec();
   }
+  /** Deletes every chat owned by the user. Safe to call again on retry. */
+  async deleteAllByUser(userId: string): Promise<void> {
+    await ChatModel.deleteMany({ userId }).exec();
+  }
 }
 
 /** Shared chat persistence adapter. */

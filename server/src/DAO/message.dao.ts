@@ -23,6 +23,10 @@ export class MessageDAO {
     const messages = await MessageModel.find({ chatId }).sort({ createdAt: -1 }).limit(limit).exec();
     return messages.reverse();
   }
+  /** Deletes every message owned by the user. Safe to call again on retry. */
+  async deleteAllByUser(userId: string): Promise<void> {
+    await MessageModel.deleteMany({ userId }).exec();
+  }
 }
 
 /** Shared message persistence adapter. */

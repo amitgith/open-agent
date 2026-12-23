@@ -6,6 +6,10 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { createApp } from './app.js';
+import { chatDAO } from './DAO/chat.dao.js';
+import { messageDAO } from './DAO/message.dao.js';
+import { ChatModel } from './models/chat.model.js';
+import { MessageModel } from './models/message.model.js';
 import { UserModel } from './models/user.model.js';
 
 vi.mock('./config/env.js', async (importOriginal) => {
@@ -86,6 +90,8 @@ describe('authentication API', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    await MessageModel.deleteMany({});
+    await ChatModel.deleteMany({});
     await UserModel.deleteMany({});
   });
 
@@ -289,5 +295,134 @@ describe('authentication API', () => {
     expect(afterLogout.status).toBe(401);
     expect(attempts.slice(0, 10).every((response) => response.status === 401)).toBe(true);
     expect(attempts.at(10)?.status).toBe(429);
+  });
+
+  it('requires the current password and deletes password accounts with their owned data', async () => {
+    const deleteApp = createApp();
+    const registration = await request(deleteApp).post('/api/auth/register').send({
+      name: 'Student',
+      email: 'delete.password@example.com',
+      password: 'valid-pass-123',
+    });
+    const userId = registration.body.data.user.id as string;
+    const chat = await chatDAO.create(userId);
+    await messageDAO.create({
+      chatId: chat._id.toString(),
+      userId,
+      role: 'user',
+      content: 'Private message',
+    });
+    const accessToken = registration.body.data.accessToken as string;
+
+    await request(deleteApp).delete('/api/auth/me')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ email: 'delete.password@example.com' })
+      .expect(403);
+    await request(deleteApp).delete('/api/auth/me')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ password: 'incorrect-pass' })
+      .expect(403);
+    const deleted = await request(deleteApp).delete('/api/auth/me')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .set('Cookie', cookieFrom(registration))
+      .send({ password: 'valid-pass-123' })
+      .expect(200);
+
+    expect(deleted.body.data).toEqual({});
+    expect(deleted.headers['set-cookie']).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^refresh_token=;/),
+      expect.stringMatching(/^google_reauth=;/),
+    ]));
+    expect(await UserModel.countDocuments({ _id: userId })).toBe(0);
+    expect(await ChatModel.countDocuments({ userId })).toBe(0);
+    expect(await MessageModel.countDocuments({ userId })).toBe(0);
+  });
+
+  it('blocks old access and refresh tokens and retries a partially failed deletion', async () => {
+    const deleteApp = createApp();
+    const registration = await request(deleteApp).post('/api/auth/register').send({
+      name: 'Student',
+      email: 'delete.retry@example.com',
+      password: 'valid-pass-123',
+    });
+    const userId = registration.body.data.user.id as string;
+    const accessToken = registration.body.data.accessToken as string;
+    const refreshCookie = cookieFrom(registration);
+    const chat = await chatDAO.create(userId);
+    await messageDAO.create({
+      chatId: chat._id.toString(),
+      userId,
+      role: 'user',
+      content: 'Private message',
+    });
+    vi.spyOn(messageDAO, 'deleteAllByUser').mockRejectedValueOnce(new Error('temporary cleanup failure'));
+
+    await request(deleteApp).delete('/api/auth/me')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ password: 'valid-pass-123' })
+      .expect(500);
+    await request(deleteApp).post('/api/conversation')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ content: 'Create a chat after deletion began' })
+      .expect(401);
+    await request(deleteApp).post('/api/auth/refresh').set('Cookie', refreshCookie).expect(401);
+
+    await request(deleteApp).delete('/api/auth/me')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ password: 'valid-pass-123' })
+      .expect(200);
+    await request(deleteApp).get('/api/auth/me')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .expect(401);
+    await request(deleteApp).post('/api/conversation')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ content: 'Create a chat after deletion' })
+      .expect(401);
+    expect(await UserModel.countDocuments({ _id: userId })).toBe(0);
+    expect(await ChatModel.countDocuments({ userId })).toBe(0);
+    expect(await MessageModel.countDocuments({ userId })).toBe(0);
+  });
+
+  it('requires a fresh Google sign-in for the same Google-only account', async () => {
+    const googleApp = createApp();
+    const profile = {
+      sub: 'google-subject-delete',
+      email: 'delete.google@example.com',
+      email_verified: true,
+      name: 'Google Student',
+    };
+    const firstLogin = mockGoogleProfile(profile);
+    const initial = await finishGoogleLogin(googleApp);
+    const refreshCookie = cookieFrom(initial);
+    firstLogin.transport.mockRestore();
+    const login = await request(googleApp).post('/api/auth/refresh').set('Cookie', refreshCookie).expect(200);
+    const accessToken = login.body.data.accessToken as string;
+    const currentRefreshCookie = cookieFrom(login);
+
+    const start = await request(googleApp).get('/api/auth/google/reauth')
+      .set('Cookie', currentRefreshCookie)
+      .expect(302);
+    const authorization = new URL(start.headers.location);
+    expect(authorization.searchParams.get('prompt')).toBe('login');
+    expect(authorization.searchParams.get('redirect_uri')).toMatch(/\/google\/callback$/);
+    const state = authorization.searchParams.get('state');
+    const pendingCookie = cookieFrom(start, 'google_reauth_pending');
+    const stateCookie = cookieFrom(start, 'google_oauth_state');
+    const verified = mockGoogleProfile(profile);
+    const callback = await request(googleApp)
+      .get(`/api/auth/google/callback?code=test-code&state=${state}`)
+      .set('Cookie', `${pendingCookie}; ${stateCookie}`)
+      .expect(302)
+      .expect('Location', '/chats?google=reauth');
+    expect(verified.transport).toHaveBeenCalled();
+    const proofCookie = cookieFrom(callback, 'google_reauth');
+
+    const deleted = await request(googleApp).delete('/api/auth/me')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .set('Cookie', proofCookie)
+      .send({})
+      .expect(200);
+    expect(deleted.body.message).toBe('Account deleted');
+    expect(await UserModel.countDocuments({ email: profile.email })).toBe(0);
   });
 });
