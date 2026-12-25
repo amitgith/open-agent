@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { ClientRequest } from 'node:http';
 import https from 'node:https';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { createApp } from './app.js';
@@ -29,7 +29,7 @@ vi.mock('./config/env.js', async (importOriginal) => {
 });
 
 const app = createApp();
-let mongo: MongoMemoryServer;
+let mongo: MongoMemoryReplSet;
 
 function cookieFrom(
   response: { headers: Record<string, string | string[] | undefined> },
@@ -91,9 +91,9 @@ async function currentUserFromGoogle(googleApp: typeof app, cookie: string) {
 
 describe('authentication API', () => {
   beforeAll(async () => {
-    mongo = await MongoMemoryServer.create();
+    mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
     await mongoose.connect(mongo.getUri());
-  });
+  }, 240_000);
 
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -559,6 +559,7 @@ describe('authentication API', () => {
     const retryStart = await request(googleApp)
       .get('/api/auth/google/reauth')
       .set('Authorization', `Bearer ${expiredAccessToken}`)
+      .set('Cookie', refreshCookie)
       .expect(302);
 
     const retryAuthorization = new URL(retryStart.headers.location);

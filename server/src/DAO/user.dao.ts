@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import mongoose, { type ClientSession } from 'mongoose';
 import { UserModel } from '../models/user.model.js';
 import type { User } from '../types/user.js';
+import { AppError } from '../utils/AppError.js';
 
 interface FindOptions {
   includePassword?: boolean;
@@ -108,11 +110,11 @@ export class UserDAO {
   }
 
   /** Renews an individual active write reservation. */
-  async renewWrite(id: string, reservationId: string): Promise<void> {
+  async renewWrite(id: string, reservationId: string): Promise<boolean> {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + WRITE_RESERVATION_TTL_MS);
 
-    await UserModel.updateOne(
+    const result = await UserModel.updateOne(
       {
         _id: id,
         deletingAt: { $exists: false },
@@ -144,6 +146,51 @@ export class UserDAO {
       ],
       { strict: false },
     ).exec();
+    return result.matchedCount > 0;
+  }
+
+  /** Runs a related-data write in a transaction fenced by the account record. */
+  async withWriteFence<T>(
+    id: string,
+    reservationId: string,
+    operation: (session: ClientSession) => Promise<T>,
+  ): Promise<T> {
+    const session = await mongoose.startSession();
+    let result!: T;
+
+    try {
+      await session.withTransaction(async () => {
+        const now = new Date();
+        const fence = await UserModel.updateOne(
+          {
+            _id: id,
+            deletingAt: { $exists: false },
+            activeWriteReservations: {
+              $elemMatch: {
+                id: reservationId,
+                expiresAt: { $gt: now },
+              },
+            },
+          },
+          { $inc: { writeFenceVersion: 1 } },
+          { session, strict: false },
+        ).exec();
+
+        if (!fence.matchedCount) {
+          throw new AppError(
+            409,
+            'WRITE_RESERVATION_LOST',
+            'The write reservation was lost. Please retry the request.',
+          );
+        }
+
+        result = await operation(session);
+      });
+
+      return result;
+    } finally {
+      await session.endSession();
+    }
   }
 
   /** Releases only the reservation belonging to the completed request. */
@@ -161,35 +208,51 @@ export class UserDAO {
 
   /** Flags an account as deleting only when no active write reservations remain. */
   async markDeleting(id: string): Promise<'marked' | 'already-deleting' | 'busy' | 'missing'> {
-    const now = new Date();
+    const session = await mongoose.startSession();
+    let outcome: 'marked' | 'already-deleting' | 'busy' | 'missing' = 'busy';
 
-    const result = await UserModel.updateOne(
-      {
-        _id: id,
-        deletingAt: { $exists: false },
-        activeWriteReservations: {
-          $not: {
-            $elemMatch: {
-              expiresAt: { $gt: now },
+    try {
+      await session.withTransaction(async () => {
+        const now = new Date();
+        const result = await UserModel.updateOne(
+          {
+            _id: id,
+            deletingAt: { $exists: false },
+            activeWriteReservations: {
+              $not: {
+                $elemMatch: {
+                  expiresAt: { $gt: now },
+                },
+              },
             },
           },
-        },
-      },
-      {
-        $set: {
-          deletingAt: now,
-          activeWriteReservations: [],
-        },
-      },
-      { strict: false },
-    ).exec();
+          {
+            $set: {
+              deletingAt: now,
+              activeWriteReservations: [],
+            },
+          },
+          { strict: false, session },
+        ).exec();
 
-    if (result.matchedCount) return 'marked';
+        if (result.matchedCount) {
+          outcome = 'marked';
+          return;
+        }
 
-    const state = await UserModel.findById(id).select('deletingAt').lean<{ deletingAt?: Date }>().exec();
+        const state = await UserModel.findById(id)
+          .select('deletingAt')
+          .session(session)
+          .lean<{ deletingAt?: Date }>()
+          .exec();
 
-    if (!state) return 'missing';
-    return state.deletingAt ? 'already-deleting' : 'busy';
+        outcome = !state ? 'missing' : state.deletingAt ? 'already-deleting' : 'busy';
+      });
+
+      return outcome;
+    } finally {
+      await session.endSession();
+    }
   }
 
   /** Removes the account record. Safe to call again on retry. */

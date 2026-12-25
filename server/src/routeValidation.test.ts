@@ -64,7 +64,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   vi.spyOn(userDAO, 'findAuthState').mockResolvedValue({});
   vi.spyOn(userDAO, 'beginWrite').mockResolvedValue('test-reservation-id');
-  vi.spyOn(userDAO, 'renewWrite').mockResolvedValue();
+  vi.spyOn(userDAO, 'renewWrite').mockResolvedValue(true);
   vi.spyOn(userDAO, 'endWrite').mockResolvedValue();
 });
 afterEach(() => void vi.restoreAllMocks());

@@ -1,3 +1,4 @@
+import type { ClientSession } from 'mongoose';
 import { MessageModel, type TokenUsage } from '../models/message.model.js';
 
 /** Provides persistence for a chat's messages. */
@@ -10,8 +11,9 @@ export class MessageDAO {
     content: string;
     toolsUsed?: string[];
     usage?: TokenUsage;
-  }) {
-    return MessageModel.create(input);
+  }, session?: ClientSession) {
+    const message = new MessageModel(input);
+    return session ? message.save({ session }) : message.save();
   }
 
   /** Lists all messages in chronological order. */

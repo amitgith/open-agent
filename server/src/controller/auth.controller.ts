@@ -293,25 +293,45 @@ export class AuthController {
   /** Validates the session or an in-progress deletion before starting Google reauthentication. */
   beginGoogleReauth: RequestHandler = async (req, res) => {
     const refreshToken: unknown = req.cookies?.[refreshCookieName];
-    let subject: string;
+    let subject: string | undefined;
     let isDeletionRetry = false;
+    let isValidRefreshSession = false;
 
     if (typeof refreshToken === 'string') {
+      let refreshSubject: string | undefined;
+
       try {
         const payload = jwt.verify(refreshToken, config.jwtRefreshSecret);
         if (
-          typeof payload !== 'object' ||
-          typeof payload.sub !== 'string' ||
-          !Types.ObjectId.isValid(payload.sub)
+          typeof payload === 'object' &&
+          typeof payload.sub === 'string' &&
+          Types.ObjectId.isValid(payload.sub)
         ) {
-          throw new AppError(401, 'INVALID_TOKEN', 'The refresh token is invalid');
+          refreshSubject = payload.sub;
         }
-        subject = payload.sub;
-      } catch (error) {
-        if (error instanceof AppError) throw error;
-        throw new AppError(401, 'INVALID_TOKEN', 'The refresh token is invalid');
+      } catch {
+        // Try the deletion-retry access-token path below.
       }
-    } else {
+
+      if (refreshSubject) {
+        const refreshUser = await this.users.findById(refreshSubject, {
+          includeRefreshToken: true,
+        });
+        const refreshState = await this.users.findAuthState(refreshSubject);
+
+        isValidRefreshSession =
+          Boolean(refreshUser) &&
+          refreshUser?.refreshTokenHash === hashRefreshToken(refreshToken) &&
+          Boolean(refreshState) &&
+          !refreshState?.deletingAt;
+
+        if (isValidRefreshSession) {
+          subject = refreshSubject;
+        }
+      }
+    }
+
+    if (!isValidRefreshSession) {
       const match = req.get('authorization')?.match(/^Bearer\s+(.+)$/i);
       if (!match) {
         throw new AppError(401, 'UNAUTHORIZED', 'Authentication is required');
@@ -321,6 +341,7 @@ export class AuthController {
         const payload = jwt.verify(match[1], config.jwtAccessSecret, {
           ignoreExpiration: true,
         });
+
         if (
           typeof payload !== 'object' ||
           typeof payload.sub !== 'string' ||
@@ -331,12 +352,16 @@ export class AuthController {
         ) {
           throw new AppError(401, 'INVALID_TOKEN', 'The access token is invalid');
         }
+
         subject = payload.sub;
         isDeletionRetry = true;
       } catch (error) {
         if (error instanceof AppError) throw error;
         throw new AppError(401, 'INVALID_TOKEN', 'The access token is invalid');
       }
+    }
+    if (!subject) {
+      throw new AppError(401, 'INVALID_TOKEN', 'The session is invalid');
     }
 
     const user = await this.users.findById(subject, {
@@ -345,9 +370,6 @@ export class AuthController {
       includePassword: true,
     });
     const state = await this.users.findAuthState(subject);
-
-    const isValidRefreshSession =
-      typeof refreshToken === 'string' && user?.refreshTokenHash === hashRefreshToken(refreshToken);
 
     if (
       !user ||

@@ -1,4 +1,5 @@
 import type { Request, RequestHandler } from 'express';
+import type { ClientSession } from 'mongoose';
 import jwt from 'jsonwebtoken';
 import { config } from '../config/env.js';
 import { userDAO } from '../DAO/user.dao.js';
@@ -26,6 +27,88 @@ const readUserId = (req: Request, allowExpired = false): string => {
   }
 };
 
+type WriteReservation = {
+  userId: string;
+  reservationId: string;
+  lost: boolean;
+  released: boolean;
+  handlerStarted: boolean;
+  abortController: AbortController;
+  renewTimer: ReturnType<typeof setInterval>;
+};
+
+const writeReservations = new WeakMap<Request, WriteReservation>();
+
+export const assertWriteReservation = (req: Request): void => {
+  const reservation = writeReservations.get(req);
+
+  if (!reservation || reservation.lost || reservation.released) {
+    throw new AppError(
+      409,
+      'WRITE_RESERVATION_LOST',
+      'The write reservation was lost. Please retry the request.',
+    );
+  }
+};
+
+export const getWriteReservationSignal = (req: Request): AbortSignal => {
+  const reservation = writeReservations.get(req);
+  if (!reservation) {
+    throw new AppError(
+      409,
+      'WRITE_RESERVATION_LOST',
+      'The write reservation was lost. Please retry the request.',
+    );
+  }
+  return reservation.abortController.signal;
+};
+
+export const withWriteFence = <T>(
+  req: Request,
+  operation: (session: ClientSession) => Promise<T>,
+): Promise<T> => {
+  assertWriteReservation(req);
+  const reservation = writeReservations.get(req);
+  if (!reservation) {
+    throw new AppError(
+      409,
+      'WRITE_RESERVATION_LOST',
+      'The write reservation was lost. Please retry the request.',
+    );
+  }
+  return userDAO.withWriteFence(reservation.userId, reservation.reservationId, operation);
+};
+
+const releaseWriteReservation = async (req: Request): Promise<void> => {
+  const reservation = writeReservations.get(req);
+  if (!reservation || reservation.released) return;
+
+  reservation.released = true;
+  clearInterval(reservation.renewTimer);
+
+  try {
+    await userDAO.endWrite(reservation.userId, reservation.reservationId);
+  } catch (error) {
+    console.error('Failed to release authenticated write reservation', error);
+  }
+};
+
+/** Keeps the reservation until the async route handler completes. */
+export const withWriteReservation =
+  (handler: RequestHandler): RequestHandler =>
+  async (req, res, next) => {
+    const reservation = writeReservations.get(req);
+    if (reservation) reservation.handlerStarted = true;
+
+    try {
+      await handler(req, res, next);
+    } catch (error) {
+      next(error);
+    } finally {
+      await releaseWriteReservation(req);
+    }
+  };
+
 const createAuthGuard =
   (allowDeleting: boolean): RequestHandler =>
   async (req, res, next) => {
@@ -45,31 +128,46 @@ const createAuthGuard =
         const reservationId = await userDAO.beginWrite(userId);
         if (!reservationId) throw invalidToken();
 
-        let released = false;
-
-        const renewTimer = setInterval(() => {
-          void userDAO.renewWrite(userId, reservationId).catch((error: unknown) => {
-            console.error('Failed to renew authenticated write reservation', error);
-          });
-        }, 30 * 1000);
-
-        const release = () => {
-          if (released) return;
-          released = true;
-          clearInterval(renewTimer);
-
-          void userDAO.endWrite(userId, reservationId).catch((error: unknown) => {
-            console.error('Failed to release authenticated write reservation', error);
-          });
+        const reservation: WriteReservation = {
+          userId,
+          reservationId,
+          lost: false,
+          released: false,
+          handlerStarted: false,
+          abortController: new AbortController(),
+          renewTimer: setInterval(() => {
+            void userDAO
+              .renewWrite(userId, reservationId)
+              .then((renewed) => {
+                if (!renewed) {
+                  reservation.lost = true;
+                  reservation.abortController.abort();
+                  console.error('Authenticated write reservation was lost');
+                }
+              })
+              .catch((error: unknown) => {
+                reservation.lost = true;
+                reservation.abortController.abort();
+                console.error('Failed to renew authenticated write reservation', error);
+              });
+          }, 30 * 1000),
         };
 
-        res.once('finish', release);
-        res.once('close', release);
+        writeReservations.set(req, reservation);
+        res.once('finish', () => {
+          if (!reservation.handlerStarted) {
+            void releaseWriteReservation(req);
+          }
+        });
+        res.once('close', () => {
+          if (!reservation.handlerStarted) {
+            void releaseWriteReservation(req);
+          }
+        });
       } else {
         const user = await userDAO.findAuthState(userId);
         if (!user || user.deletingAt) throw invalidToken();
       }
-
       req.userId = userId;
       next();
     } catch (error) {
