@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { UserModel } from '../models/user.model.js';
 import type { User } from '../types/user.js';
 
@@ -6,6 +7,7 @@ interface FindOptions {
   includeRefreshToken?: boolean;
   includeGoogleId?: boolean;
 }
+const WRITE_RESERVATION_TTL_MS = 2 * 60 * 1000;
 
 /** Provides the only database access for user records. */
 export class UserDAO {
@@ -74,38 +76,118 @@ export class UserDAO {
   }
 
   /** Reserves an active account write so deletion cannot race a request already in progress. */
-  async beginWrite(id: string): Promise<boolean> {
+  async beginWrite(id: string): Promise<string | null> {
+    const now = new Date();
+    const reservationId = randomUUID();
+    const expiresAt = new Date(now.getTime() + WRITE_RESERVATION_TTL_MS);
+
     const result = await UserModel.updateOne(
       { _id: id, deletingAt: { $exists: false } },
-      { $inc: { activeWrites: 1 } },
+      [
+        {
+          $set: {
+            activeWriteReservations: {
+              $concatArrays: [
+                {
+                  $filter: {
+                    input: { $ifNull: ['$activeWriteReservations', []] },
+                    as: 'reservation',
+                    cond: { $gt: ['$$reservation.expiresAt', now] },
+                  },
+                },
+                [{ id: reservationId, expiresAt }],
+              ],
+            },
+          },
+        },
+      ],
       { strict: false },
     ).exec();
-    return result.matchedCount > 0;
+
+    return result.matchedCount > 0 ? reservationId : null;
   }
 
-  /** Releases a write reservation after the response completes. */
-  async endWrite(id: string): Promise<void> {
+  /** Renews an individual active write reservation. */
+  async renewWrite(id: string, reservationId: string): Promise<void> {
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + WRITE_RESERVATION_TTL_MS);
+
     await UserModel.updateOne(
-      { _id: id, activeWrites: { $gt: 0 } },
-      { $inc: { activeWrites: -1 } },
+      {
+        _id: id,
+        deletingAt: { $exists: false },
+        activeWriteReservations: {
+          $elemMatch: {
+            id: reservationId,
+            expiresAt: { $gt: now },
+          },
+        },
+      },
+      [
+        {
+          $set: {
+            activeWriteReservations: {
+              $map: {
+                input: '$activeWriteReservations',
+                as: 'reservation',
+                in: {
+                  $cond: [
+                    { $eq: ['$$reservation.id', reservationId] },
+                    { $mergeObjects: ['$$reservation', { expiresAt }] },
+                    '$$reservation',
+                  ],
+                },
+              },
+            },
+          },
+        },
+      ],
       { strict: false },
     ).exec();
   }
 
-  /** Flags an account as deleting only when no authenticated writes are in flight. */
+  /** Releases only the reservation belonging to the completed request. */
+  async endWrite(id: string, reservationId: string): Promise<void> {
+    await UserModel.updateOne(
+      { _id: id },
+      {
+        $pull: {
+          activeWriteReservations: { id: reservationId },
+        },
+      },
+      { strict: false },
+    ).exec();
+  }
+
+  /** Flags an account as deleting only when no active write reservations remain. */
   async markDeleting(id: string): Promise<'marked' | 'already-deleting' | 'busy' | 'missing'> {
+    const now = new Date();
+
     const result = await UserModel.updateOne(
       {
         _id: id,
         deletingAt: { $exists: false },
-        activeWrites: { $in: [0, null] },
+        activeWriteReservations: {
+          $not: {
+            $elemMatch: {
+              expiresAt: { $gt: now },
+            },
+          },
+        },
       },
-      { $set: { deletingAt: new Date() } },
+      {
+        $set: {
+          deletingAt: now,
+          activeWriteReservations: [],
+        },
+      },
       { strict: false },
     ).exec();
+
     if (result.matchedCount) return 'marked';
 
     const state = await UserModel.findById(id).select('deletingAt').lean<{ deletingAt?: Date }>().exec();
+
     if (!state) return 'missing';
     return state.deletingAt ? 'already-deleting' : 'busy';
   }

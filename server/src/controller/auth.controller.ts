@@ -22,8 +22,18 @@ import {
 } from '../utils/tokens.js';
 import type { LoginInput, PublicUser, RegisterInput, User, VerifiedGoogleIdentity } from '../types/user.js';
 
-function publicUser(user: { _id: { toString(): string }; name: string; email: string }): PublicUser {
-  return { id: user._id.toString(), name: user.name, email: user.email };
+function publicUser(user: {
+  _id: { toString(): string };
+  name: string;
+  email: string;
+  passwordHash?: string;
+}): PublicUser {
+  return {
+    id: user._id.toString(),
+    name: user.name,
+    email: user.email,
+    hasPassword: Boolean(user.passwordHash),
+  };
 }
 
 function isDuplicateKeyError(error: unknown): boolean {
@@ -54,9 +64,15 @@ function createGoogleReauthPendingToken(userId: string): string {
   return jwt.sign({ sub: userId, purpose: 'google-reauth-pending' }, reauthSecret, { expiresIn: '10m' });
 }
 
+function createGoogleDeletionReauthPendingToken(userId: string): string {
+  return jwt.sign({ sub: userId, purpose: 'google-delete-reauth-pending' }, reauthSecret, {
+    expiresIn: '10m',
+  });
+}
+
 function verifyGoogleReauthToken(
   token: string,
-  purpose: 'account-deletion' | 'google-reauth-pending',
+  purpose: 'account-deletion' | 'google-reauth-pending' | 'google-delete-reauth-pending',
 ): string | null {
   try {
     const payload = jwt.verify(token, reauthSecret);
@@ -182,7 +198,9 @@ export class AuthController {
     if (!identity) throw new AppError(401, 'INVALID_GOOGLE_CREDENTIAL', 'Google sign-in failed');
     const pendingToken: unknown = req.cookies?.[GOOGLE_REAUTH_OWNER_COOKIE];
     if (typeof pendingToken === 'string') {
-      const userId = verifyGoogleReauthToken(pendingToken, 'google-reauth-pending');
+      const deletionUserId = verifyGoogleReauthToken(pendingToken, 'google-delete-reauth-pending');
+      const reauthUserId = verifyGoogleReauthToken(pendingToken, 'google-reauth-pending');
+      const userId = deletionUserId ?? reauthUserId;
       res.clearCookie(GOOGLE_REAUTH_OWNER_COOKIE, reauthCookieOptions(REAUTH_PENDING_TTL_MS));
       if (!userId) {
         res.redirect('/login?google=failed');
@@ -192,11 +210,21 @@ export class AuthController {
         this.users.findById(userId, { includeGoogleId: true }),
         this.users.findAuthState(userId),
       ]);
-      if (!user || !user.googleId || user.googleId !== identity.googleId || !state || state.deletingAt) {
+      if (
+        !user ||
+        !user.googleId ||
+        user.googleId !== identity.googleId ||
+        !state ||
+        (deletionUserId ? !state.deletingAt : Boolean(state.deletingAt))
+      ) {
         res.redirect('/login?google=failed');
         return;
       }
-      res.cookie(GOOGLE_REAUTH_PROOF_COOKIE, createGoogleReauthToken(userId), reauthCookieOptions(REAUTH_TTL_MS));
+      res.cookie(
+        GOOGLE_REAUTH_PROOF_COOKIE,
+        createGoogleReauthToken(userId),
+        reauthCookieOptions(REAUTH_TTL_MS),
+      );
       res.redirect('/chats?google=reauth');
       return;
     }
@@ -262,44 +290,84 @@ export class AuthController {
     sendSuccess(res, 200, 'Session refreshed', { accessToken });
   };
 
-  /** Validates the refresh-cookie session before starting browser-based Google reauthentication. */
+  /** Validates the session or an in-progress deletion before starting Google reauthentication. */
   beginGoogleReauth: RequestHandler = async (req, res) => {
-    const token: unknown = req.cookies?.[refreshCookieName];
-    if (typeof token !== 'string') throw new AppError(401, 'UNAUTHORIZED', 'Authentication is required');
+    const refreshToken: unknown = req.cookies?.[refreshCookieName];
     let subject: string;
-    try {
-      const payload = jwt.verify(token, config.jwtRefreshSecret);
-      if (typeof payload !== 'object' || typeof payload.sub !== 'string' || !Types.ObjectId.isValid(payload.sub)) {
+    let isDeletionRetry = false;
+
+    if (typeof refreshToken === 'string') {
+      try {
+        const payload = jwt.verify(refreshToken, config.jwtRefreshSecret);
+        if (
+          typeof payload !== 'object' ||
+          typeof payload.sub !== 'string' ||
+          !Types.ObjectId.isValid(payload.sub)
+        ) {
+          throw new AppError(401, 'INVALID_TOKEN', 'The refresh token is invalid');
+        }
+        subject = payload.sub;
+      } catch (error) {
+        if (error instanceof AppError) throw error;
         throw new AppError(401, 'INVALID_TOKEN', 'The refresh token is invalid');
       }
-      subject = payload.sub;
-    } catch (error) {
-      if (error instanceof AppError) throw error;
-      throw new AppError(401, 'INVALID_TOKEN', 'The refresh token is invalid');
+    } else {
+      const match = req.get('authorization')?.match(/^Bearer\s+(.+)$/i);
+      if (!match) {
+        throw new AppError(401, 'UNAUTHORIZED', 'Authentication is required');
+      }
+
+      try {
+        const payload = jwt.verify(match[1], config.jwtAccessSecret, {
+          ignoreExpiration: true,
+        });
+        if (
+          typeof payload !== 'object' ||
+          typeof payload.sub !== 'string' ||
+          !Types.ObjectId.isValid(payload.sub) ||
+          typeof payload.exp !== 'number' ||
+          typeof payload.iat !== 'number' ||
+          payload.iat > Math.floor(Date.now() / 1000)
+        ) {
+          throw new AppError(401, 'INVALID_TOKEN', 'The access token is invalid');
+        }
+        subject = payload.sub;
+        isDeletionRetry = true;
+      } catch (error) {
+        if (error instanceof AppError) throw error;
+        throw new AppError(401, 'INVALID_TOKEN', 'The access token is invalid');
+      }
     }
+
     const user = await this.users.findById(subject, {
       includeRefreshToken: true,
       includeGoogleId: true,
       includePassword: true,
     });
     const state = await this.users.findAuthState(subject);
+
+    const isValidRefreshSession =
+      typeof refreshToken === 'string' && user?.refreshTokenHash === hashRefreshToken(refreshToken);
+
     if (
       !user ||
       !user.googleId ||
       user.passwordHash ||
       !state ||
-      state.deletingAt ||
-      user.refreshTokenHash !== hashRefreshToken(token)
+      (isDeletionRetry ? !state.deletingAt : state.deletingAt || !isValidRefreshSession)
     ) {
-      throw new AppError(401, 'INVALID_TOKEN', 'The refresh token is invalid');
+      throw new AppError(401, 'INVALID_TOKEN', 'The session is invalid');
     }
+
     const oauth = config.googleOAuth;
     if (!oauth) {
       res.redirect('/login?google=unavailable');
       return;
     }
+
     const stateValue = randomBytes(32).toString('hex');
     const secure = config.nodeEnv === 'production' || oauth.callbackURL.startsWith('https:');
+
     res.set('Cache-Control', 'no-store');
     res.cookie(secure ? '__Host-google_oauth_state' : 'google_oauth_state', stateValue, {
       httpOnly: true,
@@ -308,7 +376,12 @@ export class AuthController {
       path: '/',
       maxAge: REAUTH_PENDING_TTL_MS,
     });
-    res.cookie(GOOGLE_REAUTH_OWNER_COOKIE, createGoogleReauthPendingToken(subject), reauthCookieOptions(REAUTH_PENDING_TTL_MS));
+
+    const pendingToken = isDeletionRetry
+      ? createGoogleDeletionReauthPendingToken(subject)
+      : createGoogleReauthPendingToken(subject);
+
+    res.cookie(GOOGLE_REAUTH_OWNER_COOKIE, pendingToken, reauthCookieOptions(REAUTH_PENDING_TTL_MS));
 
     const authorization = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     authorization.searchParams.set('client_id', oauth.clientID);
@@ -318,6 +391,7 @@ export class AuthController {
     authorization.searchParams.set('state', stateValue);
     authorization.searchParams.set('prompt', 'login');
     authorization.searchParams.set('access_type', 'online');
+
     res.redirect(authorization.toString());
   };
 
@@ -341,7 +415,7 @@ export class AuthController {
 
   /** Returns the authenticated user's public profile. */
   me: RequestHandler = async (req, res) => {
-    const user = req.userId ? await this.users.findById(req.userId) : null;
+    const user = req.userId ? await this.users.findById(req.userId, { includePassword: true }) : null;
     if (!user) throw new AppError(404, 'NOT_FOUND', 'User not found');
     sendSuccess(res, 200, 'Current user', { user: publicUser(user) });
   };
@@ -350,7 +424,11 @@ export class AuthController {
   private async purgeAccount(userId: string): Promise<void> {
     const deletionState = await this.users.markDeleting(userId);
     if (deletionState === 'busy') {
-      throw new AppError(409, 'ACCOUNT_BUSY', 'Please wait for active requests to finish, then retry deletion');
+      throw new AppError(
+        409,
+        'ACCOUNT_BUSY',
+        'Please wait for active requests to finish, then retry deletion',
+      );
     }
     if (deletionState === 'missing') throw new AppError(404, 'NOT_FOUND', 'User not found');
     await this.users.clearRefreshToken(userId);
@@ -368,10 +446,13 @@ export class AuthController {
 
     const state = await this.users.findAuthState(userId);
     if (!state) throw new AppError(404, 'NOT_FOUND', 'User not found');
-    const validReauth = verifyGoogleReauthToken(
-      typeof req.cookies?.[GOOGLE_REAUTH_PROOF_COOKIE] === 'string' ? req.cookies[GOOGLE_REAUTH_PROOF_COOKIE] : '',
-      'account-deletion',
-    ) === userId;
+    const validReauth =
+      verifyGoogleReauthToken(
+        typeof req.cookies?.[GOOGLE_REAUTH_PROOF_COOKIE] === 'string'
+          ? req.cookies[GOOGLE_REAUTH_PROOF_COOKIE]
+          : '',
+        'account-deletion',
+      ) === userId;
     const verified = user.passwordHash
       ? Boolean(password) && (await bcrypt.compare(password!, user.passwordHash))
       : validReauth;

@@ -8,7 +8,10 @@ interface UserFields {
   refreshTokenHash: string | null;
   googleId?: string;
   deletingAt?: Date;
-  activeWrites: number;
+  activeWriteReservations: Array<{
+    id: string;
+    expiresAt: Date;
+  }>;
 }
 
 export const userSchema = new Schema<UserFields>(
@@ -19,7 +22,15 @@ export const userSchema = new Schema<UserFields>(
     refreshTokenHash: { type: String, default: null, select: false },
     googleId: { type: String, unique: true, sparse: true, select: false },
     deletingAt: { type: Date, default: undefined },
-    activeWrites: { type: Number, default: 0 },
+    activeWriteReservations: {
+      type: [
+        {
+          id: { type: String, required: true },
+          expiresAt: { type: Date, required: true },
+        },
+      ],
+      default: [],
+    },
   },
   {
     timestamps: true,
@@ -32,7 +43,7 @@ export const userSchema = new Schema<UserFields>(
           refreshTokenHash,
           googleId,
           deletingAt,
-          activeWrites,
+          activeWriteReservations,
           ...publicRecord
         } = record;
         void __v;
@@ -40,7 +51,7 @@ export const userSchema = new Schema<UserFields>(
         void refreshTokenHash;
         void googleId;
         void deletingAt;
-        void activeWrites;
+        void activeWriteReservations;
         return { ...publicRecord, id: _id.toString() };
       },
     },

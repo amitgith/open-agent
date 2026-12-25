@@ -23,6 +23,7 @@ export function AppHeader({ title, sidebarCollapsed, onMenuClick, messages = [],
   const [showPassword, setShowPassword] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const googleReauthenticated = new URLSearchParams(window.location.search).get('google') === 'reauth';
 
   function exportChat() {
     if (messages.length === 0 || busy) return;
@@ -57,7 +58,6 @@ export function AppHeader({ title, sidebarCollapsed, onMenuClick, messages = [],
       setDeleting(false);
     }
   }
-
   return (
     <>
       <header className="flex h-18 shrink-0 items-center gap-2 px-4 sm:px-6 lg:px-10">
@@ -221,15 +221,13 @@ export function AppHeader({ title, sidebarCollapsed, onMenuClick, messages = [],
                       <a
                         className="mt-3 inline-flex items-center gap-2 text-sm font-medium text-accent underline underline-offset-4 hover:opacity-80"
                         href="/api/auth/google/reauth"
-                        target="_blank"
-                        rel="noopener noreferrer"
                       >
                         Reauthenticate with Google
                         <span aria-hidden="true">↗</span>
                       </a>
 
                       <p className="mt-2 text-xs text-muted">
-                        Complete verification in the new tab, then return here.
+                        Complete Google verification to enable account deletion.
                       </p>
                     </div>
 
@@ -251,7 +249,7 @@ export function AppHeader({ title, sidebarCollapsed, onMenuClick, messages = [],
 
                       <button
                         type="submit"
-                        disabled={deleting}
+                        disabled={deleting || (user?.hasPassword ? !password.trim() : !googleReauthenticated)}
                         className="rounded-full border border-danger bg-danger px-5 py-2.5 text-sm font-medium text-background transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {deleting ? 'Deleting…' : 'Delete account permanently'}

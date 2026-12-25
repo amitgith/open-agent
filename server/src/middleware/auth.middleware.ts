@@ -7,14 +7,16 @@ import { AppError } from '../utils/AppError.js';
 const invalidToken = () => new AppError(401, 'INVALID_TOKEN', 'The access token is invalid');
 
 /** Verifies the bearer access token and returns its subject. */
-const readUserId = (req: Request): string => {
+const readUserId = (req: Request, allowExpired = false): string => {
   const match = req.get('authorization')?.match(/^Bearer\s+(.+)$/i);
   if (!match) {
     throw new AppError(401, 'UNAUTHORIZED', 'Authentication is required');
   }
 
   try {
-    const payload = jwt.verify(match[1], config.jwtAccessSecret);
+    const payload = allowExpired
+      ? jwt.verify(match[1], config.jwtAccessSecret, { ignoreExpiration: true })
+      : jwt.verify(match[1], config.jwtAccessSecret);
     if (typeof payload !== 'object' || typeof payload.sub !== 'string') {
       throw invalidToken();
     }
@@ -28,7 +30,7 @@ const createAuthGuard =
   (allowDeleting: boolean): RequestHandler =>
   async (req, res, next) => {
     try {
-      const userId = readUserId(req);
+      const userId = readUserId(req, allowDeleting);
       if (allowDeleting) {
         const user = await userDAO.findAuthState(userId);
         if (!user) throw invalidToken();
@@ -38,16 +40,29 @@ const createAuthGuard =
       }
 
       const isWrite = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+
       if (isWrite) {
-        if (!(await userDAO.beginWrite(userId))) throw invalidToken();
+        const reservationId = await userDAO.beginWrite(userId);
+        if (!reservationId) throw invalidToken();
+
         let released = false;
+
+        const renewTimer = setInterval(() => {
+          void userDAO.renewWrite(userId, reservationId).catch((error: unknown) => {
+            console.error('Failed to renew authenticated write reservation', error);
+          });
+        }, 30 * 1000);
+
         const release = () => {
           if (released) return;
           released = true;
-          void userDAO.endWrite(userId).catch((error: unknown) => {
+          clearInterval(renewTimer);
+
+          void userDAO.endWrite(userId, reservationId).catch((error: unknown) => {
             console.error('Failed to release authenticated write reservation', error);
           });
         };
+
         res.once('finish', release);
         res.once('close', release);
       } else {
