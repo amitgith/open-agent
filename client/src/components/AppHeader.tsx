@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { request, setAccessToken } from '../api/client.ts';
+import { ApiError, exportUserData, request, setAccessToken } from '../api/client.ts';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { Icon } from './Icon.tsx';
 import { IconButton } from './IconButton.tsx';
@@ -24,6 +24,8 @@ export function AppHeader({ title, sidebarCollapsed, onMenuClick, messages = [],
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
   const googleReauthenticated = new URLSearchParams(window.location.search).get('google') === 'reauth';
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
 
   function exportChat() {
     if (messages.length === 0 || busy) return;
@@ -58,6 +60,20 @@ export function AppHeader({ title, sidebarCollapsed, onMenuClick, messages = [],
       setDeleting(false);
     }
   }
+
+  async function handleExportData() {
+    if (exporting) return;
+    setExportError('');
+    setExporting(true);
+    try {
+      await exportUserData();
+    } catch (error) {
+      setExportError(error instanceof ApiError ? error.message : 'Export failed. Check your connection.');
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <>
       <header className="flex h-18 shrink-0 items-center gap-2 px-4 sm:px-6 lg:px-10">
@@ -70,6 +86,20 @@ export function AppHeader({ title, sidebarCollapsed, onMenuClick, messages = [],
         </IconButton>
 
         <p className="min-w-0 flex-1 truncate px-2 text-[15px] font-medium">{title}</p>
+
+        {exportError && (
+          <p role="alert" className="text-xs text-danger">
+            {exportError}
+          </p>
+        )}
+        <button
+          type="button"
+          onClick={() => void handleExportData()}
+          disabled={exporting}
+          className="rounded-full bg-field px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-hover disabled:opacity-60"
+        >
+          {exporting ? 'Exporting…' : 'Export my data'}
+        </button>
 
         <IconButton
           label="Export chat as Markdown"
