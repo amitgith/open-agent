@@ -23,13 +23,60 @@ export class MessageDAO {
 
   /** Loads the newest history window and returns it in chronological order. */
   async findRecentForChat(chatId: string, limit: number) {
-    const messages = await MessageModel.find({ chatId }).sort({ createdAt: -1 }).limit(limit).exec();
+    const messages = await MessageModel.find({ chatId })
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .exec();
     return messages.reverse();
   }
 
   /** Deletes every message owned by the user. Safe to call again on retry. */
   async deleteAllByUser(userId: string): Promise<void> {
     await MessageModel.deleteMany({ userId }).exec();
+  }
+
+  /** Deletes all messages belonging to a chat. */
+  async deleteByChat(chatId: string): Promise<void> {
+    await MessageModel.deleteMany({ chatId }).exec();
+  }
+
+  /** Finds a message inside a chat. */
+  async findByIdForChat(messageId: string, chatId: string, session?: ClientSession) {
+    return MessageModel.findOne({ _id: messageId, chatId }).session(session ?? null).exec();
+  }
+
+  /** Gets messages up to the selected message in order. */
+  async findBatchThroughMessage(
+    chatId: string,
+    selectedCreatedAt: Date,
+    selectedId: string,
+    limit: number,
+    after?: { createdAt: Date; id: string },
+    session?: ClientSession,
+  ) {
+    const conditions: Record<string, unknown>[] = [
+      {
+        $or: [
+          { createdAt: { $lt: selectedCreatedAt } },
+          { createdAt: selectedCreatedAt, _id: { $lte: selectedId } },
+        ],
+      },
+    ];
+
+    if (after) {
+      conditions.push({
+        $or: [
+          { createdAt: { $gt: after.createdAt } },
+          { createdAt: after.createdAt, _id: { $gt: after.id } },
+        ],
+      });
+    }
+
+    return MessageModel.find({ chatId, $and: conditions })
+      .sort({ createdAt: 1, _id: 1 })
+      .limit(limit)
+      .session(session ?? null)
+      .exec();
   }
 
   /** Replaces an assistant message when it belongs to the specified user and chat. */
@@ -77,13 +124,13 @@ export class MessageDAO {
   ) {
     const filter = after
       ? {
-          chatId,
-          userId,
-          $or: [
-            { createdAt: { $gt: after.createdAt } },
-            { createdAt: after.createdAt, _id: { $gt: after.id } },
-          ],
-        }
+        chatId,
+        userId,
+        $or: [
+          { createdAt: { $gt: after.createdAt } },
+          { createdAt: after.createdAt, _id: { $gt: after.id } },
+        ],
+      }
       : { chatId, userId };
     return MessageModel.find(filter).sort({ createdAt: 1, _id: 1 }).limit(limit).exec();
   }

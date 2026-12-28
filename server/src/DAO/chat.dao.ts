@@ -1,27 +1,45 @@
 import type { ClientSession } from 'mongoose';
+import { DEFAULT_RESPONSE_STYLE, type ResponseStyle } from '../agent/responseStyles.js';
 import { ChatModel } from '../models/chat.model.js';
 
 /** Provides chat persistence scoped to its owner. */
 export class ChatDAO {
   /** Creates an untitled chat for its owner. */
-  async create(userId: string, disabledTools: readonly string[] = [], session?: ClientSession) {
-    const chat = new ChatModel({ userId, disabledTools: [...disabledTools] });
+  async create(
+    userId: string,
+    disabledTools: readonly string[] = [],
+    style: ResponseStyle = DEFAULT_RESPONSE_STYLE,
+    session?: ClientSession,
+  ) {
+    const chat = new ChatModel({ userId, disabledTools: [...disabledTools], style });
     return session ? chat.save({ session }) : chat.save();
   }
 
-  /** Lists a user's newest chats first, capped at fifty. */
+  /** Lists a user's pinned chats first, followed by recently active chats. */
   async listByUser(userId: string) {
-    return ChatModel.find({ userId }).sort({ updatedAt: -1 }).limit(50).exec();
+    return ChatModel.find({ userId }).sort({ pinnedAt: -1, updatedAt: -1, _id: -1 }).limit(50).exec();
+  }
+  /** Pins or unpins a chat only when it belongs to the supplied user. */
+  async updatePinForUser(chatId: string, userId: string, pinned: boolean, session?: ClientSession) {
+    return ChatModel.findOneAndUpdate(
+      { _id: chatId, userId },
+      { $set: { pinnedAt: pinned ? new Date() : null } },
+      { new: true, runValidators: true, timestamps: false, ...(session ? { session } : {}) },
+    ).exec();
   }
 
   /** Finds a chat only when it belongs to the supplied user. */
-  async findByIdForUser(chatId: string, userId: string) {
-    return ChatModel.findOne({ _id: chatId, userId }).exec();
+  async findByIdForUser(chatId: string, userId: string, session?: ClientSession) {
+    return ChatModel.findOne({ _id: chatId, userId }).session(session ?? null).exec();
   }
 
   /** Updates a chat title. */
-  async updateTitle(chatId: string, title: string) {
-    return ChatModel.findByIdAndUpdate(chatId, { $set: { title } }, { new: true }).exec();
+  async updateTitle(chatId: string, title: string, session?: ClientSession) {
+    return ChatModel.findByIdAndUpdate(
+      chatId,
+      { $set: { title } },
+      { new: true, ...(session ? { session } : {}) },
+    ).exec();
   }
 
   /** Updates a chat title only when it belongs to the supplied user. */
@@ -44,6 +62,20 @@ export class ChatDAO {
       { _id: chatId, userId },
       { $set: { disabledTools: [...disabledTools] } },
       { new: true, runValidators: true, ...(session ? { session } : {}) },
+    ).exec();
+  }
+
+  /** Updates the response style only for the conversation's owner, without counting it as chat activity. */
+  async updateStyleForUser(
+    chatId: string,
+    userId: string,
+    style: ResponseStyle,
+    session?: ClientSession,
+  ) {
+    return ChatModel.findOneAndUpdate(
+      { _id: chatId, userId },
+      { $set: { style } },
+      { new: true, runValidators: true, timestamps: false, ...(session ? { session } : {}) },
     ).exec();
   }
 
@@ -72,12 +104,16 @@ export class ChatDAO {
     await ChatModel.deleteMany({ userId }).exec();
   }
 
-    /** Lists a bounded batch of a user's chats in creation order using an _id. */
+  /** Deletes a chat by its identifier. */
+  async deleteById(chatId: string): Promise<void> {
+    await ChatModel.deleteOne({ _id: chatId }).exec();
+  }
+
+  /** Lists a bounded batch of a user's chats in creation order using an _id. */
   async listBatchByUser(userId: string, limit: number, afterId?: string) {
     const filter = afterId ? { userId, _id: { $gt: afterId } } : { userId };
     return ChatModel.find(filter).sort({ _id: 1 }).limit(limit).exec();
   }
-
 }
 
 /** Shared chat persistence adapter. */

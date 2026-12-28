@@ -12,10 +12,18 @@ type Props = {
   sidebarCollapsed: boolean;
   onMenuClick: () => void;
   messages?: readonly Message[];
+  onShortcutsClick?: () => void;
   busy?: boolean;
 };
 
-export function AppHeader({ title, sidebarCollapsed, onMenuClick, messages = [], busy = false }: Props) {
+export function AppHeader({
+  title,
+  sidebarCollapsed,
+  onMenuClick,
+  messages = [],
+  busy = false,
+  onShortcutsClick,
+}: Props) {
   const { user } = useAuth();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -108,6 +116,11 @@ export function AppHeader({ title, sidebarCollapsed, onMenuClick, messages = [],
         >
           <Icon name="download" />
         </IconButton>
+        {onShortcutsClick && (
+          <IconButton label="Keyboard shortcuts" onClick={onShortcutsClick}>
+            <Icon name="keyboard" />
+          </IconButton>
+        )}
 
         {user && (
           <button
