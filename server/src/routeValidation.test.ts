@@ -283,6 +283,36 @@ describe('chat route validation', () => {
     expect(controller.sendMessage.received).toHaveLength(0);
   });
 
+  it('reserves account writes for all four PATCH conversation routes', async () => {
+    const { app } = chatApp();
+    const requests = [
+      request(app)
+        .patch(`/api/conversation/${OBJECT_ID}`)
+        .set('Authorization', bearer)
+        .send({ title: 'New name' }),
+      request(app)
+        .patch(`/api/conversation/${OBJECT_ID}/pin`)
+        .set('Authorization', bearer)
+        .send({ pinned: true }),
+      request(app)
+        .patch(`/api/conversation/${OBJECT_ID}/tools`)
+        .set('Authorization', bearer)
+        .send({ disabledTools: [] }),
+      request(app)
+        .patch(`/api/conversation/${OBJECT_ID}/style`)
+        .set('Authorization', bearer)
+        .send({ style: 'concise' }),
+    ];
+
+    const responses = await Promise.all(requests);
+
+    for (const response of responses) {
+      expect(response.status).toBe(200);
+    }
+    expect(userDAO.beginWrite).toHaveBeenCalledTimes(4);
+    expect(userDAO.endWrite).toHaveBeenCalledTimes(4);
+  });
+
   it('reserves an account write for the full branch request', async () => {
     const { app, controller } = chatApp();
 

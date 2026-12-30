@@ -37,10 +37,6 @@ export function createChatRouter(controller: ChatController): Router {
   );
   router.get('/', controller.list);
   router.get('/search', searchConversationValidators, validate, controller.search);
-  router.patch('/:conversationId', renameConversationValidators, validate, controller.rename);
-  router.patch('/:conversationId/pin', pinConversationValidators, validate, controller.pin);
-  router.patch('/:conversationId/tools', conversationToolsValidators, validate, controller.updateTools);
-  router.patch('/:conversationId/style', conversationStyleValidators, validate, controller.updateStyle);
   router.patch(
     '/:conversationId',
     renameConversationValidators,
