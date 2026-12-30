@@ -14,6 +14,10 @@ import { AppError } from '../utils/AppError.js';
 import { sendSuccess } from '../utils/apiResponse.js';
 import { startSsePing, writeSseEvent } from '../utils/sse.js';
 import { combineAbortSignal, isCallerAbort } from '../utils/toolSignal.js';
+import {
+  getWriteReservationSignal,
+  withWriteFence,
+} from '../middleware/auth.middleware.js';
 
 type Agent = ReturnType<typeof buildAgent>;
 type AgentGetter = (disabledTools: readonly string[], style: ResponseStyle) => Agent;
@@ -301,29 +305,29 @@ export class ChatController {
         for await (const event of streamAgentReply(agent, history, abortController.signal)) {
           if (abortController.signal.aborted) break;
           if (event.type === 'done') {
-            const assistantMessage = await this.messages.create({
-              chatId,
-              userId,
-              role: 'assistant',
-              content: event.text,
+            const assistantMessage = await withWriteFence(req, (session) =>
+              this.messages.create(
+                {
+                  chatId,
+                  userId,
+                  role: 'assistant',
+                  content: event.text,
+                  toolsUsed: event.toolsUsed,
+                  ...(event.usage ? { usage: event.usage } : {}),
+                },
+                session,
+              ),
+            );
+            if (chat.title === DEFAULT_CHAT_TITLE) {
+              titleTask = this.nameConversation(req, chatId, event.text, abortController.signal);
+            }
+            writeSseEvent(res, {
+              type: 'done',
+              messageId: assistantMessage._id.toString(),
+              text: event.text,
               toolsUsed: event.toolsUsed,
               ...(event.usage ? { usage: event.usage } : {}),
             });
-
-            // Generate the title only after the first successful assistant reply.
-            if (chat.title === DEFAULT_CHAT_TITLE && !abortController.signal.aborted && isOpen(res)) {
-              titleTask = this.nameConversation(chatId, event.text, abortController.signal);
-            }
-
-            if (isOpen(res)) {
-              writeSseEvent(res, {
-                type: 'done',
-                messageId: assistantMessage._id.toString(),
-                text: event.text,
-                toolsUsed: event.toolsUsed,
-                ...(event.usage ? { usage: event.usage } : {}),
-              });
-            }
             break;
           }
           writeSseEvent(res, event);
@@ -337,7 +341,12 @@ export class ChatController {
           });
         }
       } finally {
-        const title = await titleTask;
+        let title: string | undefined;
+        try {
+          title = await titleTask;
+        } catch (error) {
+          console.error('Failed to generate conversation title.', error);
+        }
         if (title && !abortController.signal.aborted && isOpen(res)) {
           writeSseEvent(res, { type: 'title', conversationId: chatId, title });
         }
@@ -499,12 +508,12 @@ export class ChatController {
 
   /** Saves a title from the title agent, or from the first message if the agent fails; never rejects. */
   private async nameConversation(
+    req: Request,
     chatId: string,
     assistantReply: string,
     signal: AbortSignal,
   ): Promise<string | undefined> {
     if (signal.aborted) return undefined;
-
     let title: string;
     let firstMessage: string;
 

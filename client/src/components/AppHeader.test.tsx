@@ -2,17 +2,25 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { request } from '../api/client.ts';
+import { ApiError, getAccessToken, request } from '../api/client.ts';
+import { readDeletionRetry } from '../auth/deletionRetry.ts';
 import type { Message } from '../api/chats.ts';
 import { ThemeProvider } from '../theme/ThemeProvider.tsx';
 import { AppHeader } from './AppHeader.tsx';
 
 vi.mock('../api/client.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client.ts')>();
-  return { ...actual, request: vi.fn(), setAccessToken: vi.fn() };
+  return {
+    ...actual,
+    getAccessToken: vi.fn(),
+    request: vi.fn(),
+    setAccessToken: vi.fn(),
+  };
 });
 
 const mockUser = vi.hoisted(() => ({
+  id: 'user-id',
+  name: 'Student',
   email: 'student@example.com',
   hasPassword: false as boolean,
 }));
@@ -25,6 +33,8 @@ describe('AppHeader export', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.mocked(request).mockReset();
+    vi.mocked(getAccessToken).mockReset();
+    sessionStorage.clear();
     mockUser.hasPassword = false;
   });
 
@@ -114,8 +124,14 @@ describe('AppHeader export', () => {
     vi.mocked(request).mockRejectedValueOnce(new Error('Please verify your identity again'));
     render(
       <ThemeProvider>
-        <AppHeader title="New chat" sidebarCollapsed={false} onMenuClick={vi.fn()} />
+        <AppHeader
+          title="New chat"
+          sidebarCollapsed={false}
+          onMenuClick={vi.fn()}
+          onSearchClick={vi.fn()}
+        />
       </ThemeProvider>,
+      { wrapper: MemoryRouter },
     );
 
     await user.click(screen.getByRole('button', { name: 'Account' }));
@@ -150,8 +166,14 @@ describe('AppHeader export', () => {
 
     render(
       <ThemeProvider>
-        <AppHeader title="New chat" sidebarCollapsed={false} onMenuClick={vi.fn()} />
+        <AppHeader
+          title="New chat"
+          sidebarCollapsed={false}
+          onMenuClick={vi.fn()}
+          onSearchClick={vi.fn()}
+        />
       </ThemeProvider>,
+      { wrapper: MemoryRouter },
     );
 
     await user.click(screen.getByRole('button', { name: 'Account' }));
@@ -164,6 +186,77 @@ describe('AppHeader export', () => {
     await user.type(screen.getByLabelText('Current password'), 'valid-pass-123');
 
     expect(deleteButton).toBeEnabled();
+  });
+
+  it('starts Google reauthentication through the bearer-authenticated JSON flow', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: false })),
+    );
+    mockUser.hasPassword = false;
+    vi.mocked(request).mockResolvedValueOnce({
+      authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=test',
+    });
+    const user = userEvent.setup();
+
+    render(
+      <ThemeProvider>
+        <AppHeader
+          title="New chat"
+          sidebarCollapsed={false}
+          onMenuClick={vi.fn()}
+          onSearchClick={vi.fn()}
+        />
+      </ThemeProvider>,
+      { wrapper: MemoryRouter },
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Account' }));
+    await user.click(screen.getByRole('button', { name: 'Delete account' }));
+    await user.click(screen.getByRole('link', { name: 'Reauthenticate with Google' }));
+
+    expect(request).toHaveBeenCalledWith('/auth/google/reauth', {
+      headers: { Accept: 'application/json' },
+    });
+  });
+
+  it('stores a deletion retry after cleanup failure for page-refresh recovery', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: false })),
+    );
+    mockUser.hasPassword = true;
+    vi.mocked(getAccessToken).mockReturnValue('expired');
+    vi.mocked(request).mockRejectedValueOnce(new ApiError('Cleanup failed', 500));
+    const user = userEvent.setup();
+
+    render(
+      <ThemeProvider>
+        <AppHeader
+          title="New chat"
+          sidebarCollapsed={false}
+          onMenuClick={vi.fn()}
+          onSearchClick={vi.fn()}
+        />
+      </ThemeProvider>,
+      { wrapper: MemoryRouter },
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Account' }));
+    await user.click(screen.getByRole('button', { name: 'Delete account' }));
+    await user.type(screen.getByLabelText('Current password'), 'valid-pass-123');
+    await user.click(screen.getByRole('button', { name: 'Delete account permanently' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Cleanup failed');
+    expect(readDeletionRetry()).toEqual({
+      accessToken: 'expired',
+      user: {
+        id: 'user-id',
+        name: 'Student',
+        email: 'student@example.com',
+        hasPassword: true,
+      },
+    });
   });
 });
 

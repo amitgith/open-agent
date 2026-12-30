@@ -41,6 +41,30 @@ export function createChatRouter(controller: ChatController): Router {
   router.patch('/:conversationId/pin', pinConversationValidators, validate, controller.pin);
   router.patch('/:conversationId/tools', conversationToolsValidators, validate, controller.updateTools);
   router.patch('/:conversationId/style', conversationStyleValidators, validate, controller.updateStyle);
+  router.patch(
+    '/:conversationId',
+    renameConversationValidators,
+    validate,
+    withWriteReservation(controller.rename),
+  );
+  router.patch(
+    '/:conversationId/tools',
+    conversationToolsValidators,
+    validate,
+    withWriteReservation(controller.updateTools),
+  );
+  router.patch(
+    '/:conversationId/pin',
+    pinConversationValidators,
+    validate,
+    withWriteReservation(controller.pin),
+  );
+  router.patch(
+    '/:conversationId/style',
+    conversationStyleValidators,
+    validate,
+    withWriteReservation(controller.updateStyle),
+  );
   router.get('/:conversationId/messages', conversationIdValidators, validate, controller.listMessages);
   router.post(
     '/:conversationId/messages/:messageId/branch',

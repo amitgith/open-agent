@@ -1,6 +1,5 @@
-import type { ClientSession } from 'mongoose';
+import { Types, type ClientSession } from 'mongoose';
 import { MessageModel, type TokenUsage } from '../models/message.model.js';
-import { Types } from 'mongoose';
 
 /** Provides persistence for a chat's messages. */
 export class MessageDAO {
@@ -40,17 +39,9 @@ export class MessageDAO {
           $text: { $search: query },
         },
       },
-      {
-        $set: {
-          score: { $meta: 'textScore' },
-        },
-      },
-      {
-        $sort: { score: -1 },
-      },
-      {
-        $limit: 20,
-      },
+      { $set: { score: { $meta: 'textScore' } } },
+      { $sort: { score: -1 } },
+      { $limit: 20 },
       {
         $lookup: {
           from: 'chats',
@@ -66,16 +57,12 @@ export class MessageDAO {
                 },
               },
             },
-            {
-              $project: { _id: 0, title: 1 },
-            },
+            { $project: { _id: 0, title: 1 } },
           ],
           as: 'chat',
         },
       },
-      {
-        $unwind: '$chat',
-      },
+      { $unwind: '$chat' },
       {
         $project: {
           _id: 1,
@@ -85,6 +72,11 @@ export class MessageDAO {
         },
       },
     ]).exec();
+  }
+
+  /** Deletes every message owned by the user. Safe to call again on retry. */
+  async deleteAllByUser(userId: string): Promise<void> {
+    await MessageModel.deleteMany({ userId }).exec();
   }
 
   /** Deletes all messages belonging to a chat. */

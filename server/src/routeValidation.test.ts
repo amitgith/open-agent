@@ -35,6 +35,8 @@ function authApp() {
     me: spyHandler(),
     updateMe: spyHandler(),
     changePassword: spyHandler(),
+    beginGoogleReauth: spyHandler(),
+    deleteMe: spyHandler(),
   };
   const app = express();
   app.use(express.json());

@@ -292,6 +292,7 @@ export class AuthController {
 
   /** Validates the session or an in-progress deletion before starting Google reauthentication. */
   beginGoogleReauth: RequestHandler = async (req, res) => {
+    const wantsJson = req.accepts(['html', 'json']) === 'json';
     const refreshToken: unknown = req.cookies?.[refreshCookieName];
     let subject: string | undefined;
     let isDeletionRetry = false;
@@ -383,6 +384,9 @@ export class AuthController {
 
     const oauth = config.googleOAuth;
     if (!oauth) {
+      if (wantsJson) {
+        throw new AppError(503, 'GOOGLE_UNAVAILABLE', 'Google sign-in is unavailable');
+      }
       res.redirect('/login?google=unavailable');
       return;
     }
@@ -414,7 +418,12 @@ export class AuthController {
     authorization.searchParams.set('prompt', 'login');
     authorization.searchParams.set('access_type', 'online');
 
-    res.redirect(authorization.toString());
+    const authorizationUrl = authorization.toString();
+    if (wantsJson) {
+      sendSuccess(res, 200, 'Google reauthentication started', { authorizationUrl });
+      return;
+    }
+    res.redirect(authorizationUrl);
   };
 
   /** Clears a user's refresh-token hash when possible and expires the cookie. */
@@ -515,6 +524,7 @@ export class AuthController {
     res.clearCookie(GOOGLE_REAUTH_OWNER_COOKIE, reauthCookieOptions(REAUTH_PENDING_TTL_MS));
     sendSuccess(res, 200, 'Account deleted', {});
   };
+
 }
 
 /** Shared controller for the production router. */
