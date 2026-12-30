@@ -9,6 +9,7 @@ import {
   conversationToolsValidators,
   pinConversationValidators,
   renameConversationValidators,
+  searchConversationValidators,
   sendMessageValidators,
 } from '../validators/chat.validators.js';
 
@@ -35,30 +36,11 @@ export function createChatRouter(controller: ChatController): Router {
     withWriteReservation(controller.regenerate),
   );
   router.get('/', controller.list);
-  router.patch(
-    '/:conversationId',
-    renameConversationValidators,
-    validate,
-    withWriteReservation(controller.rename),
-  );
-  router.patch(
-    '/:conversationId/tools',
-    conversationToolsValidators,
-    validate,
-    withWriteReservation(controller.updateTools),
-  );
-  router.patch(
-    '/:conversationId/pin',
-    pinConversationValidators,
-    validate,
-    withWriteReservation(controller.pin),
-  );
-  router.patch(
-    '/:conversationId/style',
-    conversationStyleValidators,
-    validate,
-    withWriteReservation(controller.updateStyle),
-  );
+  router.get('/search', searchConversationValidators, validate, controller.search);
+  router.patch('/:conversationId', renameConversationValidators, validate, controller.rename);
+  router.patch('/:conversationId/pin', pinConversationValidators, validate, controller.pin);
+  router.patch('/:conversationId/tools', conversationToolsValidators, validate, controller.updateTools);
+  router.patch('/:conversationId/style', conversationStyleValidators, validate, controller.updateStyle);
   router.get('/:conversationId/messages', conversationIdValidators, validate, controller.listMessages);
   router.post(
     '/:conversationId/messages/:messageId/branch',

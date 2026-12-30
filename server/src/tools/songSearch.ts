@@ -1,5 +1,6 @@
 import { tool } from "langchain";
 import { z } from "zod";
+import { combineAbortSignal, isCallerAbort } from '../utils/toolSignal.js';
 
 const songSearchSchema = z.object({
     query: z
@@ -66,7 +67,7 @@ function formatSong(track: ITuneTrack): string {
 }
 
 
-async function searchSongs(query: string, limit: number): Promise<string> {
+async function searchSongs(query: string, limit: number, callerSignal?: AbortSignal): Promise<string> {
     const params = new URLSearchParams({
         term: query,
         media: "music",
@@ -82,9 +83,12 @@ async function searchSongs(query: string, limit: number): Promise<string> {
 
     try {
         response = await fetch(url, {
-            signal: AbortSignal.timeout(10_000),
+            signal: combineAbortSignal(callerSignal, 10_000),
         });
     } catch (error) {
+        if (isCallerAbort(error, callerSignal)) {
+            throw error;
+        }
         if (error instanceof Error && error.name === "TimeoutError") {
             throw new Error("Song search request timed out after 10 seconds.");
         }
@@ -109,7 +113,10 @@ async function searchSongs(query: string, limit: number): Promise<string> {
 
     try {
         data = await response.json();
-    } catch {
+    } catch (error) {
+        if (isCallerAbort(error, callerSignal)) {
+            throw error;
+        }
         throw new Error("Song search returned invalid JSON data.");
     }
 
@@ -152,8 +159,8 @@ async function searchSongs(query: string, limit: number): Promise<string> {
 
 
 export default  tool(
-    async ({ query, limit }) => {
-        return searchSongs(query,limit)
+    async ({ query, limit }, config) => {
+        return searchSongs(query, limit, config?.signal)
     }, {
         name: "song_search",
         description:
