@@ -147,6 +147,24 @@ onTextSizeChange={vi.fn()}
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:chat-export');
   });
 
+  it('opens the custom instructions dialog from the header', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      success: true,
+      message: 'Loaded',
+      data: { instructions: { about: '', style: '' } },
+    })));
+
+    render(
+      <ThemeProvider>
+        <AppHeader textSize="default" onTextSizeChange={vi.fn()} onSearchClick={vi.fn()} title="New chat" sidebarCollapsed={false} onMenuClick={vi.fn()} />
+      </ThemeProvider>,
+      { wrapper: MemoryRouter },
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Custom instructions' }));
+
+    expect(await screen.findByRole('dialog', { name: 'Custom instructions' })).toBeInTheDocument();
+  });
 
   it('requires confirmation and explains reauthentication before deleting the account', async () => {
     vi.stubGlobal(

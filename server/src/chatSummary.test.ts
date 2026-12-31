@@ -2,7 +2,8 @@ import { AIMessage } from '@langchain/core/messages';
 import express from 'express';
 import { Types } from 'mongoose';
 import request from 'supertest';
-import { describe, expect, it, vi } from 'vitest';
+import { userDAO } from './DAO/user.dao.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildAgent } from './agent/agent.js';
 import { HISTORY_WINDOW, PROMPT_MESSAGE_LIMIT, buildSummaryAgent } from './agent/summaryAgent.js';
 import { buildTitleAgent } from './agent/titleAgent.js';
@@ -15,6 +16,7 @@ import { createAccessToken } from './utils/tokens.js';
 // Keep the auth guard and write lifecycle, with in-memory reservations for these summary tests.
 vi.mock('./DAO/user.dao.js', () => ({
   userDAO: {
+    findInstructions: vi.fn(),
     beginWrite: vi.fn(async () => new Types.ObjectId().toString()),
     renewWrite: vi.fn(async () => true),
     endWrite: vi.fn(async () => undefined),
@@ -22,6 +24,13 @@ vi.mock('./DAO/user.dao.js', () => ({
     withWriteFence: vi.fn(async (_user: string, _id: string, run: (session: object) => Promise<unknown>) => run({})),
   },
 }));
+beforeEach(() => {
+  vi.spyOn(userDAO, 'findInstructions').mockResolvedValue(null);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const USER_ID = new Types.ObjectId().toString();
 const CHAT_ID = new Types.ObjectId();

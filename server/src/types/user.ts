@@ -27,6 +27,12 @@ export interface PublicUser {
   hasPassword: boolean;
 }
 
+/** Optional text a user saves to shape every assistant reply. */
+export interface CustomInstructions {
+  about: string;
+  style: string;
+}
+
 export interface TokenPair {
   accessToken: string;
   refreshToken: string;

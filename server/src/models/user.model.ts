@@ -7,6 +7,7 @@ interface UserFields {
   passwordHash?: string;
   refreshTokenHash: string | null;
   googleId?: string;
+  instructions?: { about: string; style: string };
   deletingAt?: Date;
   writeFenceVersion: number;
   activeWriteReservations: Array<{
@@ -15,6 +16,9 @@ interface UserFields {
   }>;
 }
 
+/** Longest allowed text for each custom-instructions field. */
+export const MAX_INSTRUCTIONS_LENGTH = 1500;
+
 export const userSchema = new Schema<UserFields>(
   {
     name: { type: String, required: true, minlength: 1, maxlength: 60, trim: true },
@@ -22,6 +26,10 @@ export const userSchema = new Schema<UserFields>(
     passwordHash: { type: String, select: false },
     refreshTokenHash: { type: String, default: null, select: false },
     googleId: { type: String, unique: true, sparse: true, select: false },
+    instructions: {
+      about: { type: String, default: '', maxlength: MAX_INSTRUCTIONS_LENGTH, trim: true },
+      style: { type: String, default: '', maxlength: MAX_INSTRUCTIONS_LENGTH, trim: true },
+    },
     deletingAt: { type: Date, default: undefined },
     writeFenceVersion: { type: Number, default: 0, select: false },
     activeWriteReservations: {
