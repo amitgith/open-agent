@@ -1,5 +1,14 @@
 import type { RefObject } from 'react';
-import { useState, type FormEvent, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react';
+import { Icon } from './Icon.tsx';
+import { IconButton } from './IconButton.tsx';
+import { ThemeToggle } from './ThemeToggle.tsx';
+import { CopyButton } from './MessageList.tsx';
+import type { Message } from '../api/chats.ts';
+import { chatToMarkdown, chatTitleToFilename } from '../utils/chatMarkdown.ts';
+import { Link } from 'react-router-dom';
+import TextSizeControl from './TextSizeControl.tsx';
+import type { TextSize } from '../hooks/useTextSize';
 import {
   ApiError,
   exportUserData,
@@ -9,13 +18,8 @@ import {
 } from '../api/client.ts';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { clearDeletionRetry, saveDeletionRetry } from '../auth/deletionRetry.ts';
-import { Icon } from './Icon.tsx';
-import { IconButton } from './IconButton.tsx';
-import { ThemeToggle } from './ThemeToggle.tsx';
-import { CopyButton } from './MessageList.tsx';
-import type { Message } from '../api/chats.ts';
-import { chatToMarkdown, chatTitleToFilename } from '../utils/chatMarkdown.ts';
-import { Link } from 'react-router-dom';
+
+import { QuestionOutline } from './QuestionOutline.tsx';
 
 type Props = {
   title: string;
@@ -27,7 +31,15 @@ type Props = {
   messages?: readonly Message[];
   onShortcutsClick?: () => void;
   busy?: boolean;
+  textSize: TextSize;
+  onTextSizeChange: (size: TextSize) => void;
+  onFindClick?: () => void;
+  findDisabled?: boolean;
+  findButtonRef?: RefObject<HTMLDivElement | null>;
+  chatId?: string;
+  onNavigateToMessage?: () => void;
 };
+
 
 export function AppHeader({
   title,
@@ -37,8 +49,15 @@ export function AppHeader({
   onMenuClick,
   onSearchClick,
   messages = [],
-  busy = false,
   onShortcutsClick,
+  busy = false,
+  textSize,
+  onTextSizeChange,
+  onFindClick,
+  findDisabled = false,
+  findButtonRef,
+  chatId,
+  onNavigateToMessage,
 }: Props) {
   const { user } = useAuth();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -50,6 +69,41 @@ export function AppHeader({
   const googleReauthenticated = new URLSearchParams(window.location.search).get('google') === 'reauth';
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
+  const [questionsOpen, setQuestionsOpen] = useState(false);
+  const questionsTriggerRef = useRef<HTMLButtonElement>(null);
+  const previousChatIdRef = useRef(chatId);
+  const questionsOpenRef = useRef(false);
+  const userMessageCount = useMemo(
+    () => messages.reduce((count, message) => count + (message.role === 'user' ? 1 : 0), 0),
+    [messages],
+  );
+  const closeQuestions = useCallback(() => {
+    setQuestionsOpen(false);
+    questionsOpenRef.current = false;
+    if (typeof window.matchMedia === 'function'
+      && window.matchMedia('(max-width: 767px)').matches) {
+      window.requestAnimationFrame(() => questionsTriggerRef.current?.focus());
+    }
+  }, []);
+  const toggleQuestions = useCallback(() => {
+    setQuestionsOpen((open) => {
+      questionsOpenRef.current = !open;
+      return !open;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (previousChatIdRef.current !== chatId) {
+      previousChatIdRef.current = chatId;
+      if (questionsOpenRef.current) closeQuestions();
+      else setQuestionsOpen(false);
+      return;
+    }
+  }, [chatId, closeQuestions]);
+
+  useEffect(() => {
+    questionsOpenRef.current = questionsOpen;
+  }, [questionsOpen]);
 
   const conversationText = () => messages
     .map((message) => `${message.role}: ${message.content}`)
@@ -111,9 +165,7 @@ export function AppHeader({
     } finally {
       setExporting(false);
     }
-
   }
-
   async function startGoogleReauth(event: MouseEvent<HTMLAnchorElement>) {
     event.preventDefault();
     setDeleteError('');
@@ -130,23 +182,15 @@ export function AppHeader({
   }
 
   return (
-    <>
-      <header className="flex h-18 shrink-0 items-center gap-2 px-4 sm:px-6 lg:px-10">
-        <IconButton
-          ref={menuButtonRef}
-          label="Open sidebar"
-          onClick={onMenuClick}
-          className={sidebarCollapsed ? '' : 'md:hidden'}
-        >
-          <Icon name="panel" />
-        </IconButton>
+    <header className="print:hidden relative flex min-h-18 shrink-0 flex-wrap items-center gap-2 px-4 py-2 xl:h-18 xl:flex-nowrap sm:px-6 xl:py-0 lg:px-10">
+      <IconButton ref={menuButtonRef} label="Open sidebar" onClick={onMenuClick} className={sidebarCollapsed ? '' : 'md:hidden'}>
+        <Icon name="panel" />
+      </IconButton>
+      <p className="min-w-0 flex-1 truncate px-2 text-[15px] font-medium">{title}</p>
 
-        <p className="min-w-0 flex-1 truncate px-2 text-[15px] font-medium">{title}</p>
-
-        <IconButton label="Search messages" onClick={onSearchClick}>
-          <Icon name="search" />
-        </IconButton>
-
+      <IconButton label="Search messages" onClick={onSearchClick}>
+        <Icon name="search" />
+      </IconButton>
       <CopyButton
         text={conversationText}
         label="Copy conversation"
@@ -155,32 +199,55 @@ export function AppHeader({
         className="!inline-flex !h-10 !w-auto shrink-0 items-center whitespace-nowrap rounded-full px-3 text-sm text-muted-foreground transition-colors hover:bg-hover hover:text-text"
       />
 
-        {exportError && (
-          <p role="alert" className="text-xs text-danger">
-            {exportError}
-          </p>
-        )}
-        <button
-          type="button"
-          onClick={() => void handleExportData()}
-          disabled={exporting}
-          className="rounded-full bg-field px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-hover disabled:opacity-60"
-        >
-          {exporting ? 'Exporting…' : 'Export my data'}
-        </button>
-
-        <IconButton
-          label="Export chat as Markdown"
-          onClick={exportChat}
-          disabled={messages.length === 0 || busy}
-        >
-          <Icon name="download" />
+      {exportError && (
+        <p role="alert" className="text-xs text-danger">
+          {exportError}
+        </p>
+      )}
+      {onFindClick && (
+        <div ref={findButtonRef} className="inline-flex">
+          <button
+            type="button"
+            onClick={onFindClick}
+            disabled={findDisabled || messages.length === 0}
+            aria-label="Find in chat"
+            title="Find in chat"
+            className="rounded-full bg-field px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            Find
+          </button>
+        </div>
+      )}
+      <button
+        type="button"
+        onClick={() => void handleExportData()}
+        disabled={exporting}
+        className="rounded-full bg-field px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-hover disabled:opacity-60"
+      >
+        {exporting ? 'Exporting…' : 'Export my data'}
+      </button>
+      {userMessageCount >= 3 && (
+        <IconButton ref={questionsTriggerRef} label="Questions" onClick={toggleQuestions} aria-expanded={questionsOpen}>
+          <Icon name="list" />
         </IconButton>
-        {onShortcutsClick && (
-          <IconButton label="Keyboard shortcuts" onClick={onShortcutsClick}>
-            <Icon name="keyboard" />
-          </IconButton>
-        )}
+      )}
+      <IconButton
+        label="Export chat as Markdown"
+        onClick={exportChat}
+        disabled={messages.length === 0 || busy}
+      >
+        <Icon name="download" />
+      </IconButton>
+
+      <TextSizeControl value={textSize} onChange={onTextSizeChange} />
+      <IconButton label="Print chat" onClick={() => window.print()} disabled={messages.length === 0 || busy}>
+        <Icon name="printer" />
+      </IconButton>
+            {onShortcutsClick && (
+        <IconButton label="Keyboard shortcuts" onClick={onShortcutsClick}>
+          <Icon name="keyboard" />
+        </IconButton>
+      )}
 
         {user && (
           <button
@@ -366,16 +433,22 @@ export function AppHeader({
           </div>
         )}
 
-        <ThemeToggle />
-        <Link
-          to="/settings"
-          aria-label="Settings"
-          title="Settings"
-          className="grid size-10 shrink-0 place-items-center rounded-full text-muted transition-colors hover:bg-hover hover:text-text"
-        >
-          <Icon name="user" />
-        </Link>
-      </header>
-    </>
+      <ThemeToggle />
+      <Link
+        to="/settings"
+        aria-label="Settings"
+        title="Settings"
+        className="grid size-10 shrink-0 place-items-center rounded-full text-muted transition-colors hover:bg-hover hover:text-text"
+      >
+        <Icon name="user" />
+      </Link>
+      <QuestionOutline
+        open={questionsOpen}
+        chatId={chatId}
+        messages={messages}
+        onClose={closeQuestions}
+        onNavigate={onNavigateToMessage}
+      />
+    </header>
   );
 }

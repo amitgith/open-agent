@@ -1,5 +1,6 @@
 import { Types, type ClientSession } from 'mongoose';
-import { MessageModel, type TokenUsage, type ToolStep } from '../models/message.model.js';
+import { MessageModel, type WebSource, type TokenUsage, type ToolStep } from '../models/message.model.js';
+import type { TranslationLanguage } from '../agent/translateAgent.js';
 
 /**
  * The last message a summary covers. Messages are ordered by creation time, then `_id` as a
@@ -34,6 +35,8 @@ export class MessageDAO {
     toolsUsed?: string[];
     toolSteps?: ToolStep[];
     usage?: TokenUsage;
+    sources?: WebSource[];
+    webSearch?: boolean;
   }, session?: ClientSession) {
     const message = new MessageModel(input);
     return session ? message.save({ session }) : message.save();
@@ -122,6 +125,46 @@ export class MessageDAO {
     return MessageModel.findOne({ _id: messageId, chatId }).session(session ?? null).exec();
   }
 
+  /** Finds an assistant message only when it belongs to this user and chat. */
+  async findAssistantForUserInChat(messageId: string, chatId: string, userId: string) {
+    return MessageModel.findOne({ _id: messageId, chatId, userId, role: 'assistant' }).exec();
+  }
+
+  /** Saves a translation once, without replacing a cached result or racing regenerated content. */
+  async saveTranslation(input: {
+    messageId: string;
+    chatId: string;
+    userId: string;
+    content: string;
+    language: TranslationLanguage;
+    translation: string;
+  }): Promise<string | null> {
+    const key = `translations.${input.language}`;
+    const updated = await MessageModel.findOneAndUpdate(
+      {
+        _id: input.messageId,
+        chatId: input.chatId,
+        userId: input.userId,
+        role: 'assistant',
+        content: input.content,
+        [key]: { $exists: false },
+      },
+      { $set: { [key]: input.translation } },
+      { new: true, runValidators: true },
+    ).exec();
+
+    if (updated) return updated.translations?.get(input.language) ?? null;
+
+    const current = await MessageModel.findOne({
+      _id: input.messageId,
+      chatId: input.chatId,
+      userId: input.userId,
+      role: 'assistant',
+      content: input.content,
+    }).exec();
+    return current?.translations?.get(input.language) ?? null;
+  }
+
   /** Gets messages up to the selected message in order. */
   async findBatchThroughMessage(
     chatId: string,
@@ -157,18 +200,16 @@ export class MessageDAO {
   }
 
   /** Replaces an assistant message when it belongs to the specified user and chat. */
-  async updateAssistantForRegeneration(
-    input: {
-      messageId: string;
-      chatId: string;
-      userId: string;
-      content: string;
-      toolsUsed: string[];
-      toolSteps: ToolStep[];
-      usage?: TokenUsage;
-    },
-    session?: ClientSession,
-  ) {
+  async updateAssistantForRegeneration(input: {
+    messageId: string;
+    chatId: string;
+    userId: string;
+    content: string;
+    toolsUsed: string[];
+    toolSteps: ToolStep[];
+    usage?: TokenUsage;
+    sources?: WebSource[];
+  }, session?: ClientSession) {
     return MessageModel.findOneAndUpdate(
       {
         _id: input.messageId,
@@ -182,8 +223,12 @@ export class MessageDAO {
           toolsUsed: input.toolsUsed,
           toolSteps: input.toolSteps,
           ...(input.usage ? { usage: input.usage } : {}),
+          sources: input.sources,
         },
-        ...(!input.usage ? { $unset: { usage: 1 } } : {}),
+        $unset: {
+          translations: 1,
+          ...(!input.usage ? { usage: 1 } : {}),
+        },
       },
       { new: true, runValidators: true, ...(session ? { session } : {}) },
     ).exec();
