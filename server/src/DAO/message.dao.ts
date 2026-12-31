@@ -1,5 +1,5 @@
 import { Types, type ClientSession } from 'mongoose';
-import { MessageModel, type TokenUsage } from '../models/message.model.js';
+import { MessageModel, type TokenUsage, type ToolStep } from '../models/message.model.js';
 
 /**
  * The last message a summary covers. Messages are ordered by creation time, then `_id` as a
@@ -32,6 +32,7 @@ export class MessageDAO {
     role: 'user' | 'assistant';
     content: string;
     toolsUsed?: string[];
+    toolSteps?: ToolStep[];
     usage?: TokenUsage;
   }, session?: ClientSession) {
     const message = new MessageModel(input);
@@ -163,6 +164,7 @@ export class MessageDAO {
       userId: string;
       content: string;
       toolsUsed: string[];
+      toolSteps: ToolStep[];
       usage?: TokenUsage;
     },
     session?: ClientSession,
@@ -178,6 +180,7 @@ export class MessageDAO {
         $set: {
           content: input.content,
           toolsUsed: input.toolsUsed,
+          toolSteps: input.toolSteps,
           ...(input.usage ? { usage: input.usage } : {}),
         },
         ...(!input.usage ? { $unset: { usage: 1 } } : {}),

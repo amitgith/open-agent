@@ -1,3 +1,4 @@
+import type { RefObject } from 'react';
 import { useState, type FormEvent, type MouseEvent } from 'react';
 import {
   ApiError,
@@ -20,6 +21,7 @@ type Props = {
   title: string;
   loading?: boolean;
   sidebarCollapsed: boolean;
+  menuButtonRef?: RefObject<HTMLButtonElement | null>;
   onMenuClick: () => void;
   onSearchClick: () => void;
   messages?: readonly Message[];
@@ -31,6 +33,7 @@ export function AppHeader({
   title,
   loading = false,
   sidebarCollapsed,
+  menuButtonRef,
   onMenuClick,
   onSearchClick,
   messages = [],
@@ -130,6 +133,7 @@ export function AppHeader({
     <>
       <header className="flex h-18 shrink-0 items-center gap-2 px-4 sm:px-6 lg:px-10">
         <IconButton
+          ref={menuButtonRef}
           label="Open sidebar"
           onClick={onMenuClick}
           className={sidebarCollapsed ? '' : 'md:hidden'}
